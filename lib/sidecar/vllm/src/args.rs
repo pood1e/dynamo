@@ -19,7 +19,7 @@ pub struct Args {
     #[command(flatten)]
     pub sidecar: SidecarArgs,
 
-    /// Optional controller-routable vLLM HTTP base URL for RL compatibility operations.
+    /// vLLM HTTP base URL. Required for realtime, optional for RL compatibility operations.
     #[arg(
         long,
         env = "VLLM_HTTP_ENDPOINT",

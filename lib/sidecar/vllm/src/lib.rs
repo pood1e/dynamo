@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Dynamo sidecar for vLLM's released native gRPC API.
+//! Dynamo sidecar for vLLM native gRPC and realtime ASR APIs.
 //!
 //! Hosts [`dynamo_vllm::VllmEngine`] in a Dynamo worker beside an
 //! out-of-process vLLM engine: it parses the sidecar's command line into
@@ -9,6 +9,8 @@
 //! sidecar runner has started probes and connected the runtime.
 
 use std::future::Future;
+
+mod asr;
 
 use dynamo_backend_common::{DynamoError, RuntimeConfig};
 use dynamo_sidecar_common::{EngineBootstrapResult, SidecarStartupError};
@@ -60,6 +62,58 @@ fn bootstrap(
     let options = args.engine_options();
     options.validate()?;
     Ok((options.worker.runtime.clone(), VllmEngine::connect(options)))
+}
+
+/// Shared mode dispatch for the executable and embedded Python launcher.
+pub fn run(
+    argv: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
+) -> anyhow::Result<()> {
+    use clap::FromArgMatches;
+
+    let mut command = command();
+    let mut matches = command
+        .try_get_matches_from_mut(argv)
+        .map_err(SidecarStartupError::from)?;
+    let endpoint_types = matches
+        .get_one::<String>("endpoint_types")
+        .expect("default endpoint types");
+    if endpoint_types
+        .split(',')
+        .any(|kind| kind.trim().eq_ignore_ascii_case("realtime"))
+    {
+        let (options, config) = asr::configuration(&mut matches)?;
+        asr::run(options, config)
+    } else {
+        if matches.contains_id("model") {
+            return Err(SidecarStartupError::from(command.error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--model is only supported with --endpoint-types realtime",
+            ))
+            .into());
+        }
+        if !matches.contains_id("grpc_endpoint") {
+            return Err(SidecarStartupError::from(command.error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--grpc-endpoint is required for native vLLM endpoints",
+            ))
+            .into());
+        }
+        let args = Args::from_arg_matches_mut(&mut matches).map_err(SidecarStartupError::from)?;
+        dynamo_sidecar_common::run(bootstrap(args).map_err(SidecarStartupError::from)?)
+    }
+}
+
+fn command() -> clap::Command {
+    use clap::{Arg, CommandFactory};
+    Args::command()
+        .about("Serve native vLLM endpoints over --grpc-endpoint, or use --endpoint-types realtime for streaming transcription")
+        .mut_arg("grpc_endpoint", |arg| arg.required(false))
+        .arg(
+            Arg::new("model")
+                .long("model")
+                .value_name("MODEL")
+                .help("Served model ID for --endpoint-types realtime"),
+        )
 }
 
 #[cfg(test)]

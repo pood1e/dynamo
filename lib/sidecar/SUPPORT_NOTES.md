@@ -18,6 +18,42 @@ Runtime weight updates require the engine to report support for weight updates. 
 
 If an output stream closes early without an error, the sidecar treats the closure as a protocol error. Request migration does not retry this error. See the [shared operational limits](#operational-limits) for migration rules, observability, planning, cache offloading, and shutdown behavior.
 
+### Streaming transcription
+
+The experimental `--endpoint-types realtime` worker serves transcription
+sessions with one manually committed utterance per WebSocket connection. Start
+a vLLM transcription server, register the sidecar
+with the same discovery settings as your Dynamo frontend, and stream a clip
+through the frontend using the existing transcription client.
+
+```bash
+# Engine (vLLM audio dependencies required)
+vllm serve Qwen/Qwen3-ASR-0.6B --port 8001 \
+  --hf-overrides '{"architectures":["Qwen3ASRRealtimeGeneration"]}'
+
+# Sidecar
+dynamo-vllm-sidecar --endpoint-types realtime --model Qwen/Qwen3-ASR-0.6B \
+  --vllm-http-endpoint http://127.0.0.1:8001
+
+# Client (Dynamo frontend on port 8000)
+python examples/backends/vllm/launch/realtime_audio_client.py \
+  --session-type transcription --model Qwen/Qwen3-ASR-0.6B --input-audio speech.wav
+```
+
+The worker requires the vLLM HTTP base URL (`--vllm-http-endpoint` or
+`VLLM_HTTP_ENDPOINT`) and opens `/v1/realtime` on that server. Clients select
+a `transcription` session and send up to 60 seconds of mono 24 kHz PCM16 audio. The
+worker resamples to 16 kHz and starts vLLM generation on the first audio append.
+Commit once to receive the final transcript, then open a new connection for the
+next utterance. vLLM detects the language. This mode accepts the example client's
+default English hint but cannot enforce a language or transcription prompt.
+
+The worker checks the upstream WebSocket greeting during startup. The first
+utterance exercises model selection and generation. Readiness follows the Dynamo
+worker after startup, so a later vLLM outage can leave the worker registered.
+If the upstream fails during an utterance, the client receives an error and
+must start a new session to retry.
+
 ## SGLang
 
 The standard gRPC generation path requires one completion per request (`n=1`). It accepts image, video, and audio input as `http://`, `https://`, or `data:` URLs. The sidecar does not accept per-request `mm_processor_kwargs` or separate encoder handoffs. The sidecar provides basic structured output. It supports fewer constraint controls than the in-process backend.
